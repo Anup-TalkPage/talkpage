@@ -1,0 +1,136 @@
+<!doctype html>
+<html>
+<head>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TalkPage</title>
+  <style>
+    body { font-family: system-ui; background: #0b0f17; color: #fff; max-width: 500px; margin: auto; padding: 16px; }
+    .card { background: #111827; padding: 14px; border-radius: 12px; margin-top: 12px; }
+    input, textarea, select, button { width: 100%; padding: 10px; margin-top: 8px; border-radius: 8px; border: 1px solid #374151; background: #0b0f17; color: #fff; }
+    button { background: #2563eb; border: none; font-weight: bold; }
+    .row { display: flex; gap: 8px; }
+    .hidden { display: none; }
+    .msg { background: #1f2937; padding: 8px; border-radius: 8px; margin-top: 6px; }
+  </style>
+</head>
+<body>
+  <h2>TalkPage</h2>
+
+  <div id="auth" class="card">
+    <input id="email" placeholder="Email" />
+    <input id="pass" type="password" placeholder="Password (6+ chars)" />
+    <div class="row">
+      <button id="login">Login</button>
+      <button id="signup" style="background:#374151;">Sign Up</button>
+    </div>
+    <p id="authMsg"></p>
+  </div>
+
+  <div id="app" class="hidden">
+    <div class="row">
+      <button onclick="showTab('feed')">Feed</button>
+      <button onclick="showTab('chat')">Chat</button>
+      <button onclick="showTab('profile')">Profile</button>
+      <button id="logout" style="background:#374151;">Out</button>
+    </div>
+
+    <div id="feed" class="card">
+      <textarea id="postText" placeholder="Kuch likho..."></textarea>
+      <button id="postBtn">Post</button>
+      <div id="posts"></div>
+    </div>
+
+    <div id="chat" class="card hidden">
+      <select id="chatTo"></select>
+      <div id="msgs"></div>
+      <div class="row">
+        <input id="msgText" placeholder="Message..." />
+        <button id="sendMsg" style="width:90px;">Send</button>
+      </div>
+    </div>
+
+    <div id="profile" class="card hidden">
+      <input id="uName" placeholder="Username" />
+      <input id="fName" placeholder="Full Name" />
+      <button id="saveProf">Save</button>
+      <p id="profMsg"></p>
+    </div>
+  </div>
+
+  <script type="module">
+    import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
+    const sb = createClient('https://qqkzuogbnhzgrvxhqjhn.supabase.co', 'sb_publishable_ueJT20fy5SamMTvWJsNu-Q_t8s7yGv3');
+    let me = null, ch = null;
+    const $ = (id) => document.getElementById(id);
+
+    window.showTab = (t) => {
+      ['feed','chat','profile'].forEach(x => $(x).classList.toggle('hidden', x !== t));
+      if (t === 'feed') loadPosts();
+      if (t === 'chat') loadChatUsers();
+      if (t === 'profile') loadProf();
+    };
+
+    $('signup').onclick = async () => {
+      const { error } = await sb.auth.signUp({ email: $('email').value, password: $('pass').value });
+      $('authMsg').textContent = error ? error.message : 'Ban gaya! Ab Login dabao.';
+    };
+
+    $('login').onclick = async () => {
+      const { data, error } = await sb.auth.signInWithPassword({ email: $('email').value, password: $('pass').value });
+      if (error) return $('authMsg').textContent = error.message;
+      me = data.user;
+      await sb.from('profiles').upsert({ id: me.id, username: 'u_' + me.id.slice(0,6), full_name: me.email.split('@')[0] }, { onConflict: 'id' });
+      $('auth').classList.add('hidden'); $('app').classList.remove('hidden');
+      loadPosts();
+    };
+
+    $('logout').onclick = async () => { await sb.auth.signOut(); location.reload(); };
+
+    $('postBtn').onclick = async () => {
+      if (!$('postText').value.trim()) return;
+      await sb.from('posts').insert({ user_id: me.id, content: $('postText').value.trim() });
+      $('postText').value = ''; loadPosts();
+    };
+
+    async function loadPosts() {
+      const { data: posts } = await sb.from('posts').select('*').order('created_at', { ascending: false });
+      const { data: profs } = await sb.from('profiles').select('id,username,full_name');
+      const map = Object.fromEntries((profs||[]).map(p => [p.id, p]));
+      $('posts').innerHTML = (posts||[]).map(p => `<div class="msg"><b>${map[p.user_id]?.full_name || 'User'}</b><br>${p.content}</div>`).join('');
+    }
+
+    async function loadChatUsers() {
+      const { data: profs } = await sb.from('profiles').select('id,username,full_name').neq('id', me.id);
+      $('chatTo').innerHTML = (profs||[]).map(p => `<option value="${p.id}">${p.full_name || p.username}</option>`).join('');
+      $('chatTo').onchange = loadMsgs; loadMsgs();
+    }
+
+    async function loadMsgs() {
+      const other = $('chatTo').value; if (!other) return;
+      const { data } = await sb.from('messages').select('*')
+        .or(`and(sender_id.eq.${me.id},receiver_id.eq.${other}),and(sender_id.eq.${other},receiver_id.eq.${me.id})`)
+        .order('created_at');
+      $('msgs').innerHTML = (data||[]).map(m => `<div class="msg">${m.sender_id===me.id?'Main: ':'Dost: '}${m.text}</div>`).join('');
+      if (ch) await sb.removeChannel(ch);
+      ch = sb.channel('chat').on('postgres_changes', { event:'INSERT', schema:'public', table:'messages' }, loadMsgs).subscribe();
+    }
+
+    $('sendMsg').onclick = async () => {
+      const other = $('chatTo').value; const text = $('msgText').value.trim();
+      if (!other || !text) return;
+      await sb.from('messages').insert({ sender_id: me.id, receiver_id: other, text });
+      $('msgText').value = ''; loadMsgs();
+    };
+
+    async function loadProf() {
+      const { data } = await sb.from('profiles').select('*').eq('id', me.id).single();
+      $('uName').value = data?.username || ''; $('fName').value = data?.full_name || '';
+    }
+
+    $('saveProf').onclick = async () => {
+      const { error } = await sb.from('profiles').update({ username: $('uName').value, full_name: $('fName').value }).eq('id', me.id);
+      $('profMsg').textContent = error ? error.message : 'Saved!';
+    };
+  </script>
+</body>
+</html>
